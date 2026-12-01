@@ -90,6 +90,14 @@ export function createWorld(random) {
   function popup(x, y, text, color, size) {
     const p = free(popups);
     if (p === null) return;
+    // Score popups must never drift over the top-centre HUD (score, best score, combo
+    // bar): that band runs to about y = 128 in the centre column, and a popup rises
+    // ~37 px over its 1.1 s life, so one spawned near the top would float straight into
+    // the score text. Push any popup in that column down to clear the band for its
+    // whole rise, so the score stays readable no matter where the kill happens.
+    const HUD_FLOOR_Y = 170;
+    const HUD_HALF_WIDTH = 220;
+    if (Math.abs(x - FIELD.width / 2) < HUD_HALF_WIDTH && y < HUD_FLOOR_Y) y = HUD_FLOOR_Y;
     p.active = true;
     p.x = x;
     p.y = y;
