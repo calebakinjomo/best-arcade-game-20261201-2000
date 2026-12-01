@@ -12,7 +12,7 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,59 @@ import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTE
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+// ---- pre-flight: refuse a hand-in that would fail the scorer's gate, before copying ----
+
+/** A screenshot's pixel size, read from its PNG IHDR or its JPEG start-of-frame marker. */
+function imageSize(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  }
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) return null;
+      const marker = bytes[i + 1];
+      const len = bytes.readUInt16BE(i + 2);
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { width: bytes.readUInt16BE(i + 7), height: bytes.readUInt16BE(i + 5) };
+      }
+      i += 2 + len;
+    }
+  }
+  return null;
+}
+
+/**
+ * Refuse a hand-in whose page or screenshots would fail the gate, before anything is copied to
+ * /output: game/index.html must exist and be at most 1 MiB, and screenshots/ must hold 3 or 4
+ * images, each a JPEG or PNG of 1280x720 and at most 256 KiB. Throws DossierError in
+ * buildDossier's own style, so a bad hand-in fails here with a clear reason instead of being
+ * copied and refused later. Read-only and deterministic: it never changes what gets written.
+ */
+function preflightCheck(here: string): void {
+  const page = join(here, 'game', 'index.html');
+  if (!existsSync(page)) throw new DossierError(`main.ts: game/index.html is missing (the page a browser opens, at game/'s root)`);
+  const pageBytes = lstatSync(page).size;
+  if (pageBytes > INDEX_HTML_MAX_BYTES) throw new DossierError(`main.ts: game/index.html is ${pageBytes.toLocaleString('en-US')} bytes (max ${INDEX_HTML_MAX_BYTES.toLocaleString('en-US')})`);
+  const shotsDir = join(here, 'screenshots');
+  if (!existsSync(shotsDir)) throw new DossierError('main.ts: screenshots/ is missing (it holds your PNG or JPEG screenshots, the first by name the cover)');
+  const shots = readdirSync(shotsDir, { withFileTypes: true })
+    .filter((e) => e.isFile() && !e.name.startsWith('.'))
+    .map((e) => e.name)
+    .sort();
+  if (shots.length < 3) throw new DossierError(`main.ts: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'} (the gate needs 3 or 4)`);
+  if (shots.length > 4) throw new DossierError(`main.ts: screenshots/ holds ${shots.length} images (max 4): ${shots.join(', ')}`);
+  for (const name of shots) {
+    const bytes = readFileSync(join(shotsDir, name));
+    if (bytes.length > 262144) throw new DossierError(`main.ts: screenshots/${name} is ${bytes.length.toLocaleString('en-US')} bytes (max 262,144)`);
+    const size = imageSize(bytes);
+    if (size === null) throw new DossierError(`main.ts: screenshots/${name} is neither a PNG nor a JPEG (screenshots/ holds only the images)`);
+    if (size.width !== 1280 || size.height !== 720) throw new DossierError(`main.ts: screenshots/${name} is ${size.width}x${size.height} (the shots are 1280x720)`);
+  }
+}
+
+preflightCheck(here);
 
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
